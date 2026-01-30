@@ -161,21 +161,41 @@ export async function createWaSocket(
   return sock;
 }
 
-export async function waitForWaConnection(sock: ReturnType<typeof makeWASocket>) {
+const DEFAULT_WA_CONNECTION_TIMEOUT_MS = 60_000;
+
+export async function waitForWaConnection(
+  sock: ReturnType<typeof makeWASocket>,
+  opts?: { timeoutMs?: number },
+) {
+  const timeoutMs = opts?.timeoutMs ?? DEFAULT_WA_CONNECTION_TIMEOUT_MS;
+
   return new Promise<void>((resolve, reject) => {
     type OffCapable = {
       off?: (event: string, listener: (...args: unknown[]) => void) => void;
     };
     const evWithOff = sock.ev as unknown as OffCapable;
+    let settled = false;
+
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      evWithOff.off?.("connection.update", handler);
+      clearTimeout(timer);
+    };
+
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`WhatsApp connection timeout after ${timeoutMs}ms`));
+    }, timeoutMs);
 
     const handler = (...args: unknown[]) => {
       const update = (args[0] ?? {}) as Partial<import("@whiskeysockets/baileys").ConnectionState>;
       if (update.connection === "open") {
-        evWithOff.off?.("connection.update", handler);
+        cleanup();
         resolve();
       }
       if (update.connection === "close") {
-        evWithOff.off?.("connection.update", handler);
+        cleanup();
         reject(update.lastDisconnect ?? new Error("Connection closed"));
       }
     };
